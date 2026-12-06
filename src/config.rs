@@ -1,5 +1,5 @@
-//! Persistent application configuration: connection profiles, UI settings and
-//! the publish history.
+//! Persistent application configuration: connection profiles, UI settings,
+//! the publish history and the publish favorites.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub const DEFAULT_SUBSCRIBE_TOPIC: &str = "#";
 pub const DEFAULT_MAX_HISTORY: usize = 200;
 pub const MAX_PUBLISH_HISTORY: usize = 20;
+pub const MAX_PUBLISH_FAVORITES: usize = 50;
 pub const DEFAULT_WEBSOCKET_PATH: &str = "/mqtt";
 
 /// The transport used to reach the broker. The four variants map directly to
@@ -100,6 +101,9 @@ pub struct AppConfig {
     pub profiles: Vec<ConnectionProfile>,
     pub settings: AppSettings,
     pub publish_history: Vec<PublishHistoryEntry>,
+    pub publish_favorites: Vec<PublishHistoryEntry>,
+    /// The publish composer content, saved when the application exits.
+    pub publish_draft: Option<PublishHistoryEntry>,
     /// Last displayed topic trees, saved when the application exits.
     pub topic_snapshots: Vec<ConnectionSnapshot>,
 }
@@ -110,6 +114,8 @@ impl Default for AppConfig {
             profiles: vec![ConnectionProfile::default()],
             settings: AppSettings::default(),
             publish_history: Vec::new(),
+            publish_favorites: Vec::new(),
+            publish_draft: None,
             topic_snapshots: Vec::new(),
         }
     }
@@ -321,6 +327,23 @@ pub struct PublishHistoryEntry {
     pub payload: String,
     pub qos: u8,
     pub retain: bool,
+}
+
+/// Moves `entry` to the front of `entries`, replacing an identical entry and
+/// enforcing `limit`.
+pub fn record_publish_entry(
+    entries: &mut Vec<PublishHistoryEntry>,
+    entry: PublishHistoryEntry,
+    limit: usize,
+) {
+    entries.retain(|existing| {
+        !(existing.topic == entry.topic
+            && existing.payload == entry.payload
+            && existing.qos == entry.qos
+            && existing.retain == entry.retain)
+    });
+    entries.insert(0, entry);
+    entries.truncate(limit);
 }
 
 #[derive(Debug, Clone)]
@@ -595,6 +618,18 @@ mod tests {
             qos: 1,
             retain: false,
         });
+        config.publish_favorites.push(PublishHistoryEntry {
+            topic: "favorite/topic".to_owned(),
+            payload: "{\"favorite\":true}".to_owned(),
+            qos: 0,
+            retain: true,
+        });
+        config.publish_draft = Some(PublishHistoryEntry {
+            topic: "draft/topic".to_owned(),
+            payload: "{\"draft\":true}".to_owned(),
+            qos: 2,
+            retain: false,
+        });
 
         let json = serde_json::to_string(&config).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
@@ -618,6 +653,11 @@ mod tests {
             "/etc/ssl/client-key.pem"
         );
         assert_eq!(parsed.publish_history.len(), 1);
+        assert_eq!(parsed.publish_favorites.len(), 1);
+        assert_eq!(parsed.publish_favorites[0].topic, "favorite/topic");
+        let draft = parsed.publish_draft.as_ref().unwrap();
+        assert_eq!(draft.topic, "draft/topic");
+        assert_eq!(draft.qos, 2);
         assert_eq!(parsed.topic_snapshots.len(), 1);
         assert_eq!(parsed.topic_snapshots[0].topics[0].topic, "/demo/value");
         assert_eq!(parsed.topic_snapshots[0].topics[0].total, 3);
@@ -637,6 +677,28 @@ mod tests {
         assert_eq!(parsed.profiles[0].port, 1883);
         assert!(!parsed.profiles[0].websocket);
         assert_eq!(parsed.profiles[0].websocket_path, DEFAULT_WEBSOCKET_PATH);
+        assert!(parsed.publish_favorites.is_empty());
+        assert!(parsed.publish_draft.is_none());
+    }
+
+    #[test]
+    fn publish_entries_are_deduplicated_and_capped() {
+        let make = |topic: &str| PublishHistoryEntry {
+            topic: topic.to_owned(),
+            payload: "{}".to_owned(),
+            qos: 0,
+            retain: false,
+        };
+
+        let mut entries = Vec::new();
+        record_publish_entry(&mut entries, make("a"), 2);
+        record_publish_entry(&mut entries, make("a"), 2);
+        assert_eq!(entries.len(), 1);
+        record_publish_entry(&mut entries, make("b"), 2);
+        record_publish_entry(&mut entries, make("c"), 2);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].topic, "c");
+        assert_eq!(entries[1].topic, "b");
     }
 
     #[cfg(unix)]

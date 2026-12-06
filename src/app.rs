@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::config::{
     AppConfig, ConfigStore, ConnectionProfile, ConnectionSnapshot, MAX_PUBLISH_HISTORY,
-    PublishHistoryEntry, SavedTopic,
+    PublishHistoryEntry, SavedTopic, record_publish_entry,
 };
 use crate::model::topic_tree::{
     InsertOutcome, LEADING_SLASH_GROUP, SinceMode, TopicNode, display_path,
@@ -277,6 +277,14 @@ impl MqttUiApp {
             delete_profile_confirm: None,
         };
         app.publish.open = app.config.settings.publish_open;
+        if let Some(draft) = &app.config.publish_draft
+            && !draft.topic.trim().is_empty()
+        {
+            app.publish.topic = draft.topic.clone();
+            app.publish.payload = draft.payload.clone();
+            app.publish.qos = draft.qos;
+            app.publish.retain = draft.retain;
+        }
 
         // Configurations are normalized on load, so at most one profile is
         // marked; pick it deterministically in profile order.
@@ -548,14 +556,7 @@ impl MqttUiApp {
     }
 
     fn record_publish_history(&mut self, entry: PublishHistoryEntry) {
-        self.config.publish_history.retain(|existing| {
-            !(existing.topic == entry.topic
-                && existing.payload == entry.payload
-                && existing.qos == entry.qos
-                && existing.retain == entry.retain)
-        });
-        self.config.publish_history.insert(0, entry);
-        self.config.publish_history.truncate(MAX_PUBLISH_HISTORY);
+        record_publish_entry(&mut self.config.publish_history, entry, MAX_PUBLISH_HISTORY);
         self.config_dirty = true;
     }
 
@@ -943,6 +944,9 @@ impl eframe::App for MqttUiApp {
 
 impl Drop for MqttUiApp {
     fn drop(&mut self) {
+        // Persist the composer content as well, so the next start can restore
+        // a draft that was ready to be published.
+        self.config.publish_draft = self.publish.publish_entry();
         // Persist exactly the trees that are visible right now, including a
         // locally cleared tree (which produces no snapshot at all).
         self.capture_topic_snapshots();

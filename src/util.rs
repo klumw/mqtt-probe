@@ -64,6 +64,38 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     result
 }
 
+/// Collapses every run of whitespace, including line breaks, into a single
+/// space so `text` can be rendered on one line.
+pub fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Shortens `text` to the longest prefix that fits into `max_width` according
+/// to `measure`, then appends an ellipsis.
+pub fn truncate_to_width(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+
+    const ELLIPSIS: char = '…';
+    let mut low = 0;
+    let mut high = text.chars().count();
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let mut candidate: String = text.chars().take(mid).collect();
+        candidate.push(ELLIPSIS);
+        if measure(&candidate) <= max_width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+
+    let mut result: String = text.chars().take(low).collect();
+    result.push(ELLIPSIS);
+    result
+}
+
 /// A one-line, human readable representation of a payload.
 pub fn payload_preview(payload: &[u8], max_chars: usize) -> String {
     if payload.is_empty() {
@@ -71,7 +103,7 @@ pub fn payload_preview(payload: &[u8], max_chars: usize) -> String {
     }
 
     let text = String::from_utf8_lossy(payload);
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = single_line(&text);
     let normalized = if normalized.is_empty() {
         text.replace(['\r', '\n', '\t'], " ")
     } else {
@@ -236,6 +268,24 @@ mod tests {
         assert_eq!(payload_preview(b"", 20), "(empty)");
         assert_eq!(payload_preview(b"hello\nworld", 40), "hello world");
         assert_eq!(payload_preview(b"abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn single_line_collapses_line_breaks_and_whitespace() {
+        assert_eq!(single_line("hello\r\nworld"), "hello world");
+        assert_eq!(single_line("a\t\tb   c"), "a b c");
+        assert_eq!(single_line("  padded  "), "padded");
+        assert_eq!(single_line(""), "");
+    }
+
+    #[test]
+    fn truncation_uses_the_longest_text_that_fits() {
+        let measure = |text: &str| text.chars().count() as f32 * 10.0;
+        assert_eq!(truncate_to_width("hello", 100.0, measure), "hello");
+        assert_eq!(truncate_to_width("hello", 50.0, measure), "hello");
+        assert_eq!(truncate_to_width("hello world", 60.0, measure), "hello…");
+        assert_eq!(truncate_to_width("abcdef", 25.0, measure), "a…");
+        assert_eq!(truncate_to_width("abcdef", 5.0, measure), "…");
     }
 
     #[test]
