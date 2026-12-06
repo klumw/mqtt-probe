@@ -1,5 +1,6 @@
 /target
 /dist
+MQTT-Probe-*-setup.exe
 **/*.rs.bk
 *.log
 
